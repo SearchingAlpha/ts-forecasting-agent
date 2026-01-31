@@ -86,8 +86,9 @@ class TimeSeriesAgentGraph:
         print(f"Forecast node: Test data shape: {state.get('test_data', pd.DataFrame()).shape}")
         
         result = self.forecast_agent.run(
-            state["selected_models"], 
-            state["best_hyperparameters"], 
+            state["selected_models"],
+            state["best_hyperparameters"],
+            state["validation_data"],
             state["test_data"]
         )
         
@@ -247,102 +248,68 @@ class TimeSeriesAgentGraph:
         }
     
     def _aggregate_slice_results(self, all_results: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Aggregate results from all slices by averaging predictions and metrics"""
+        """
+        Aggregate results from all slices.
+
+        Strategy:
+        - METRICS are averaged across slices (valid for comparing model performance)
+        - PREDICTIONS are taken from the last slice (for visualization of a specific time window)
+        - Per-slice metrics are preserved to show consistency/variance
+        """
         print("Aggregating results from all slices...")
-        
+
         if not all_results:
             print("Warning: No results to aggregate")
             return {}
-        
-        # Debug: Print structure of first result
+
         print(f"Number of results to aggregate: {len(all_results)}")
-        if all_results:
-            first_result = all_results[0]
-            print(f"Keys in first result: {list(first_result.keys())}")
-            if 'forecast_result' in first_result:
-                forecast_result = first_result['forecast_result']
-                print(f"Keys in forecast_result: {list(forecast_result.keys()) if forecast_result else 'None'}")
-                if forecast_result:
-                    print(f"individual_predictions keys: {list(forecast_result.get('individual_predictions', {}).keys())}")
-                    print(f"ensemble_predictions: {forecast_result.get('ensemble_predictions', {})}")
-                    print(f"test_metrics keys: {list(forecast_result.get('test_metrics', {}).keys())}")
-                    # Debug: Print test_metrics content
-                    test_metrics = forecast_result.get('test_metrics', {})
-                    print(f"Test metrics content:")
-                    for model, metrics in test_metrics.items():
-                        print(f"  {model}: {metrics}")
-            else:
-                # Try to find forecast_result in report
-                if 'report' in first_result:
-                    print("Checking report content...")
-                    report = first_result['report']
-                    if isinstance(report, dict) and 'forecast_result' in report:
-                        print(f"Found forecast_result in report: {list(report['forecast_result'].keys())}")
-                        test_metrics = report['forecast_result'].get('test_metrics', {})
-                        print(f"Test metrics from report:")
-                        for model, metrics in test_metrics.items():
-                            print(f"  {model}: {metrics}")
-        
-        # Collect all individual predictions and ensemble predictions
-        all_individual_predictions = {}
-        all_ensemble_predictions = []
+
+        # Collect metrics from each slice
         all_test_metrics = {}
         all_forecast_metrics = {}
-        
-        # Collect predictions from each slice
+        per_slice_metrics = []  # Store per-slice metrics for analysis
+
+        last_forecast_result = None  # Will store the last slice's predictions
+
         for i, result in enumerate(all_results):
-            print(f"Processing slice {i+1}/{len(all_results)}")
-            
             # Try to get forecast_result from different possible locations
             forecast_result = None
-            
-            # First, try direct forecast_result
+
             if 'forecast_result' in result:
                 forecast_result = result['forecast_result']
-                print(f"Slice {i+1}: Found forecast_result directly")
-            # If not found, try to extract from report
             elif 'report' in result and isinstance(result['report'], dict):
                 if 'forecast_result' in result['report']:
                     forecast_result = result['report']['forecast_result']
-                    print(f"Slice {i+1}: Found forecast_result in report")
-                else:
-                    print(f"Slice {i+1}: No forecast_result found in report")
-            else:
-                print(f"Slice {i+1}: No forecast_result found anywhere")
-            
+
             if not forecast_result:
                 print(f"Warning: No forecast_result for slice {i+1}")
                 continue
-            
-            # Collect individual predictions
-            individual_predictions = forecast_result.get('individual_predictions', {})
-            print(f"Slice {i+1} individual_predictions: {len(individual_predictions)} models")
-            for model_name, predictions in individual_predictions.items():
-                if model_name not in all_individual_predictions:
-                    all_individual_predictions[model_name] = []
-                all_individual_predictions[model_name].append(predictions)
-            
-            # Collect ensemble predictions
-            ensemble_predictions = forecast_result.get('ensemble_predictions', {})
-            if ensemble_predictions and 'predictions' in ensemble_predictions:
-                all_ensemble_predictions.append(ensemble_predictions['predictions'])
-                print(f"Slice {i+1} ensemble_predictions: {len(ensemble_predictions['predictions'])} values")
-            else:
-                print(f"Warning: No ensemble_predictions for slice {i+1}")
-            
+
+            # Keep the last valid forecast_result for predictions
+            last_forecast_result = forecast_result
+
             # Collect test metrics
             test_metrics = forecast_result.get('test_metrics', {})
-            print(f"Slice {i+1} test_metrics: {len(test_metrics)} models")
+            slice_metrics = {'slice_id': i, 'models': {}}
+
             for model_name, metrics in test_metrics.items():
                 if model_name not in all_test_metrics:
                     all_test_metrics[model_name] = {'mse': [], 'mae': [], 'mape': []}
-                all_test_metrics[model_name]['mse'].append(metrics.get('mse', float('inf')))
-                all_test_metrics[model_name]['mae'].append(metrics.get('mae', float('inf')))
-                all_test_metrics[model_name]['mape'].append(metrics.get('mape', float('inf')))
-            
+
+                mse = metrics.get('mse', float('inf'))
+                mae = metrics.get('mae', float('inf'))
+                mape = metrics.get('mape', float('inf'))
+
+                all_test_metrics[model_name]['mse'].append(mse)
+                all_test_metrics[model_name]['mae'].append(mae)
+                all_test_metrics[model_name]['mape'].append(mape)
+
+                slice_metrics['models'][model_name] = {'mse': mse, 'mae': mae, 'mape': mape}
+
+            per_slice_metrics.append(slice_metrics)
+
             # Collect forecast metrics
             forecast_metrics = forecast_result.get('forecast_metrics', {})
-            print(f"Slice {i+1} forecast_metrics: {len(forecast_metrics)} models")
             for model_name, metrics in forecast_metrics.items():
                 if model_name not in all_forecast_metrics:
                     all_forecast_metrics[model_name] = {'mean': [], 'std': [], 'min': [], 'max': [], 'range': []}
@@ -351,72 +318,63 @@ class TimeSeriesAgentGraph:
                 all_forecast_metrics[model_name]['min'].append(metrics.get('min', 0))
                 all_forecast_metrics[model_name]['max'].append(metrics.get('max', 0))
                 all_forecast_metrics[model_name]['range'].append(metrics.get('range', 0))
-        
-        print(f"Collected data summary:")
-        print(f"  Individual predictions: {len(all_individual_predictions)} models")
-        print(f"  Ensemble predictions: {len(all_ensemble_predictions)} slices")
-        print(f"  Test metrics: {len(all_test_metrics)} models")
-        print(f"  Forecast metrics: {len(all_forecast_metrics)} models")
-        
-        # Calculate averaged individual predictions
-        averaged_individual_predictions = {}
-        for model_name, predictions_list in all_individual_predictions.items():
-            if predictions_list:
-                # Convert to numpy arrays for easier averaging
-                predictions_array = np.array(predictions_list)
-                # Average across all slices
-                averaged_predictions = np.mean(predictions_array, axis=0)
-                averaged_individual_predictions[model_name] = averaged_predictions.tolist()
-        
-        # Calculate averaged ensemble predictions
-        averaged_ensemble_predictions = {}
-        if all_ensemble_predictions:
-            ensemble_array = np.array(all_ensemble_predictions)
-            averaged_ensemble = np.mean(ensemble_array, axis=0)
-            averaged_ensemble_predictions = {
-                'predictions': averaged_ensemble.tolist(),
-                'method_used': 'average_across_slices',
-                'num_slices': len(all_results)
-            }
-        
-        # Calculate averaged test metrics
+
+        # Calculate averaged test metrics with standard deviation
         averaged_test_metrics = {}
         for model_name, metrics_list in all_test_metrics.items():
             averaged_test_metrics[model_name] = {
-                'mse': np.mean(metrics_list['mse']),
-                'mae': np.mean(metrics_list['mae']),
-                'mape': np.mean(metrics_list['mape'])
+                'mse': float(np.mean(metrics_list['mse'])),
+                'mse_std': float(np.std(metrics_list['mse'])),
+                'mae': float(np.mean(metrics_list['mae'])),
+                'mae_std': float(np.std(metrics_list['mae'])),
+                'mape': float(np.mean(metrics_list['mape'])),
+                'mape_std': float(np.std(metrics_list['mape']))
             }
-        
+
         # Calculate averaged forecast metrics
         averaged_forecast_metrics = {}
         for model_name, metrics_list in all_forecast_metrics.items():
             averaged_forecast_metrics[model_name] = {
-                'mean': np.mean(metrics_list['mean']),
-                'std': np.mean(metrics_list['std']),
-                'min': np.mean(metrics_list['min']),
-                'max': np.mean(metrics_list['max']),
-                'range': np.mean(metrics_list['range'])
+                'mean': float(np.mean(metrics_list['mean'])) if metrics_list['mean'] else 0,
+                'std': float(np.mean(metrics_list['std'])) if metrics_list['std'] else 0,
+                'min': float(np.mean(metrics_list['min'])) if metrics_list['min'] else 0,
+                'max': float(np.mean(metrics_list['max'])) if metrics_list['max'] else 0,
+                'range': float(np.mean(metrics_list['range'])) if metrics_list['range'] else 0
             }
-        
+
+        # Use the LAST slice's predictions for visualization (not averaged)
+        # This gives a proper forecast for a specific time window
+        last_individual_predictions = {}
+        last_ensemble_predictions = {}
+
+        if last_forecast_result:
+            last_individual_predictions = last_forecast_result.get('individual_predictions', {})
+            last_ensemble_predictions = last_forecast_result.get('ensemble_predictions', {})
+
         # Create aggregated results
         aggregated_results = {
-            'individual_predictions': averaged_individual_predictions,
-            'ensemble_predictions': averaged_ensemble_predictions,
+            # Predictions from last slice (for visualization)
+            'individual_predictions': last_individual_predictions,
+            'ensemble_predictions': last_ensemble_predictions,
+            # Metrics averaged across all slices (for model comparison)
             'test_metrics': averaged_test_metrics,
             'forecast_metrics': averaged_forecast_metrics,
+            # Per-slice metrics for consistency analysis
+            'per_slice_metrics': per_slice_metrics,
             'aggregation_info': {
                 'num_slices': len(all_results),
-                'aggregation_method': 'average',
-                'slice_ids': [result.get('slice_info', {}).get('slice_id', i) for i, result in enumerate(all_results)]
+                'aggregation_method': 'metrics_averaged_predictions_from_last_slice',
+                'slice_ids': [result.get('slice_info', {}).get('slice_id', i) for i, result in enumerate(all_results)],
+                'note': 'Metrics are averaged across slices for robust model comparison. Predictions are from the last slice for proper time series visualization.'
             }
         }
-        
-        print(f"Aggregated results from {len(all_results)} slices")
-        print(f"Final aggregated results summary:")
-        print(f"  Individual predictions: {len(averaged_individual_predictions)} models")
-        print(f"  Ensemble predictions: {'Yes' if averaged_ensemble_predictions else 'No'}")
-        print(f"  Test metrics: {len(averaged_test_metrics)} models")
-        print(f"  Forecast metrics: {len(averaged_forecast_metrics)} models")
-        
+
+        # Print summary
+        print(f"\nAggregated results from {len(all_results)} slices:")
+        print(f"  Metrics: Averaged across all slices (with std dev)")
+        print(f"  Predictions: From last slice (slice {len(all_results)})")
+        print(f"\nModel Performance Summary (averaged across {len(all_results)} slices):")
+        for model_name, metrics in averaged_test_metrics.items():
+            print(f"  {model_name}: MAE={metrics['mae']:.4f} (±{metrics['mae_std']:.4f}), MAPE={metrics['mape']:.2f}% (±{metrics['mape_std']:.2f}%)")
+
         return aggregated_results 

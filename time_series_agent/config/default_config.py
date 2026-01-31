@@ -151,10 +151,12 @@ DEFAULT_CONFIG = {
 }
 
 # Environment variable configuration
+# NOTE: API keys are NOT stored here to prevent accidental exposure in logs/reports
+# Keys are read directly from environment variables when needed
 ENV_VARS = {
-    "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY"),
-    "GOOGLE_API_KEY": os.getenv("GOOGLE_API_KEY"),
-    "ANTHROPIC_API_KEY": os.getenv("ANTHROPIC_API_KEY"),
+    "OPENAI_API_KEY": "[REDACTED]" if os.getenv("OPENAI_API_KEY") else None,
+    "GOOGLE_API_KEY": "[REDACTED]" if os.getenv("GOOGLE_API_KEY") else None,
+    "ANTHROPIC_API_KEY": "[REDACTED]" if os.getenv("ANTHROPIC_API_KEY") else None,
     "OPENAI_API_BASE": os.getenv("OPENAI_API_BASE"),
     "GOOGLE_API_BASE": os.getenv("GOOGLE_API_BASE"),
     "ANTHROPIC_API_BASE": os.getenv("ANTHROPIC_API_BASE")

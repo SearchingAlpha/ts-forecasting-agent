@@ -186,10 +186,16 @@ class PreprocessAgent:
     def run(self, data: pd.DataFrame, output_dir: str = None):
         """Run the preprocessing agent"""
         import time
-        
+
         # Add small delay to avoid rate limiting
         time.sleep(0.5)
-        
+
+        # Set default output directory if not provided
+        if output_dir is None:
+            output_dir = Path("results/preprocess")
+            output_dir.mkdir(parents=True, exist_ok=True)
+            output_dir = str(output_dir)
+
         return self.process(data, output_dir)
     
     def _validate_data(self, data: pd.DataFrame) -> Dict[str, Any]:

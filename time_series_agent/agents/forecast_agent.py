@@ -109,10 +109,17 @@ class ForecastAgent:
             Dictionary containing individual predictions, ensemble predictions, and metrics
         """
         import time
-        
+        from pathlib import Path
+
         # Add small delay to avoid rate limiting
         time.sleep(0.5)
-        
+
+        # Set default output directory if not provided
+        if output_dir is None:
+            output_dir = Path("results/forecast")
+            output_dir.mkdir(parents=True, exist_ok=True)
+            output_dir = str(output_dir)
+
         logger.info(f"Starting forecast using validation data with {len(selected_models)} models")
         
         # Generate individual model predictions using validation data

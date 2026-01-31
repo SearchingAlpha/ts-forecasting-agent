@@ -20,10 +20,10 @@ if __name__ == "__main__":
     # 1. Create and customize config
     config = DEFAULT_CONFIG.copy()
     # Example customizations (edit as needed):
-    config["num_slices"] = 25
+    config["num_slices"] = 1
     config["input_length"] = 512
     config["horizon"] = 96
-    config["data_path"] = "../dataset/ETT-small/ETTh1.csv"
+    config["data_path"] = "../dataset/ETTh1.csv"
     config["debug"] = False
     config["verbose"] = False
     config["date_column"] = "date"
