@@ -16,6 +16,13 @@ import json
 from agents.memory import ExperimentMemory
 from utils.visualization_utils import TimeSeriesVisualizer
 from utils.model_library import MODEL_FUNCTIONS, get_model_function
+from utils.adaptive_robust_ensemble import (
+    AdaptiveRobustEnsemble,
+    calculate_cvar,
+    calculate_robust_metrics,
+    cross_validate_hyperparameters,
+    EnsembleMethodComparator
+)
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -89,9 +96,19 @@ class ForecastAgent:
         self.config = config or {}
         self.visualizer = TimeSeriesVisualizer(self.config)
         self.memory = ExperimentMemory(self.config)
-        
+
         # Store model functions from library
         self.model_functions = MODEL_FUNCTIONS
+
+        # Initialize Adaptive Robust Optimization (ARO) ensemble
+        self.aro_config = self.config.get('aro_ensemble', {})
+        self.aro_ensemble: Optional[AdaptiveRobustEnsemble] = None
+
+        # ARO hyperparameters with defaults
+        self.aro_tau = self.aro_config.get('tau', 5)
+        self.aro_lambda = self.aro_config.get('lambda_reg', 0.1)
+        self.aro_method = self.aro_config.get('aro_method', 'adaptive_ridge')
+        self.aro_auto_tune = self.aro_config.get('auto_tune', True)
 
     def run(self, selected_models: list, best_hyperparameters: dict, validation_data: pd.DataFrame, test_data: pd.DataFrame, output_dir: str = None, validation_metrics: dict = None):
         """
@@ -157,9 +174,15 @@ class ForecastAgent:
                         validation_mae[model_name] = validation_metrics[model_name]
         
         logger.info(f"Validation MAE data: {validation_mae}")
-        
-        # Generate ensemble predictions
-        ensemble_predictions = self._generate_ensemble_predictions(individual_predictions, validation_mae)
+
+        # Generate ensemble predictions with ARO support
+        ensemble_predictions = self._generate_ensemble_predictions(
+            individual_predictions,
+            validation_mae,
+            validation_data=validation_data,
+            historical_predictions=None,  # Will be constructed from validation_data
+            historical_actuals=None
+        )
         
         # Calculate forecast metrics
         forecast_metrics = self._calculate_forecast_metrics(individual_predictions, ensemble_predictions)
@@ -215,46 +238,303 @@ class ForecastAgent:
         
         return predictions
     
-    def _generate_ensemble_predictions(self, individual_predictions: Dict[str, List[float]], validation_mae: Dict[str, float] = None) -> Dict[str, Any]:
-        """Generate ensemble predictions"""
+    def _generate_ensemble_predictions(
+        self,
+        individual_predictions: Dict[str, List[float]],
+        validation_mae: Dict[str, float] = None,
+        validation_data: pd.DataFrame = None,
+        historical_predictions: Dict[str, np.ndarray] = None,
+        historical_actuals: np.ndarray = None
+    ) -> Dict[str, Any]:
+        """
+        Generate ensemble predictions using multiple methods including
+        Adaptive Robust Optimization (ARO).
+
+        The ARO method from Bertsimas & Boussioux (2023) uses time-varying
+        weights that adapt based on recent forecast errors, providing
+        robustness against model drift.
+        """
         logger.info("Generating ensemble predictions...")
-        
+
         if not individual_predictions:
             return {}
-        
+
         # Calculate ensemble predictions
         predictions_array = np.array(list(individual_predictions.values()))
-        
+        model_names = list(individual_predictions.keys())
+
         ensemble_results = {}
-        
+
         # Simple average
         ensemble_results['simple_average'] = np.mean(predictions_array, axis=0).tolist()
-        
+
+        # Median
+        ensemble_results['median'] = np.median(predictions_array, axis=0).tolist()
+
+        # Trimmed mean
+        ensemble_results['trimmed_mean'] = self._calculate_trimmed_mean(predictions_array)
+
         # Weighted average (based on model performance using LLM)
         weights = self._calculate_model_weights(individual_predictions, validation_mae)
         weighted_avg = np.average(predictions_array, axis=0, weights=weights)
         ensemble_results['weighted_average'] = weighted_avg.tolist()
-        
-        # Median
-        ensemble_results['median'] = np.median(predictions_array, axis=0).tolist()
-        
-        # Trimmed mean
-        ensemble_results['trimmed_mean'] = self._calculate_trimmed_mean(predictions_array)
-        
-        # Select main ensemble method (use weighted average if validation_mae available, otherwise simple average)
-        if validation_mae:
+
+        # Get ensemble method from config
+        ensemble_method = self.config.get('models', {}).get('ensemble_method', 'adaptive_robust')
+
+        # Initialize ARO results
+        aro_predictions = None
+        aro_weights = None
+        aro_metrics = None
+
+        # Try Adaptive Robust Optimization (ARO) ensemble
+        if ensemble_method == 'adaptive_robust' or self.aro_config.get('compare_methods', False):
+            try:
+                aro_result = self._generate_aro_ensemble_predictions(
+                    individual_predictions,
+                    validation_data,
+                    historical_predictions,
+                    historical_actuals
+                )
+
+                if aro_result is not None:
+                    aro_predictions = aro_result['predictions']
+                    aro_weights = aro_result['weights']
+                    aro_metrics = aro_result.get('metrics', {})
+                    ensemble_results['adaptive_robust'] = aro_predictions
+
+                    logger.info(f"ARO ensemble generated successfully")
+                    logger.info(f"ARO weights: {aro_weights}")
+
+            except Exception as e:
+                logger.warning(f"ARO ensemble failed: {e}, using fallback method")
+                aro_predictions = None
+
+        # Select main ensemble method
+        method_used = ensemble_method
+        weights_used = None
+
+        if ensemble_method == 'adaptive_robust' and aro_predictions is not None:
+            main_ensemble = aro_predictions
+            weights_used = aro_weights
+        elif ensemble_method == 'weighted_average' or (ensemble_method == 'adaptive_robust' and aro_predictions is None):
             main_ensemble = ensemble_results['weighted_average']
+            weights_used = dict(zip(model_names, weights))
             method_used = 'weighted_average'
+        elif ensemble_method == 'simple_average':
+            main_ensemble = ensemble_results['simple_average']
+        elif ensemble_method == 'median':
+            main_ensemble = ensemble_results['median']
+        elif ensemble_method == 'trimmed_mean':
+            main_ensemble = ensemble_results['trimmed_mean']
         else:
+            # Default fallback
             main_ensemble = ensemble_results['simple_average']
             method_used = 'simple_average'
-        
+
         return {
             'predictions': main_ensemble,
             'all_methods': ensemble_results,
             'method_used': method_used,
-            'weights_used': dict(zip(individual_predictions.keys(), weights)) if validation_mae else None
+            'weights_used': weights_used,
+            'aro_metrics': aro_metrics
         }
+
+    def _generate_aro_ensemble_predictions(
+        self,
+        individual_predictions: Dict[str, List[float]],
+        validation_data: pd.DataFrame = None,
+        historical_predictions: Dict[str, np.ndarray] = None,
+        historical_actuals: np.ndarray = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Generate ensemble predictions using Adaptive Robust Optimization (ARO).
+
+        This implements the methodology from:
+        "Ensemble Modeling for Time Series Forecasting: an Adaptive Robust
+        Optimization Approach" by Bertsimas & Boussioux (MIT, 2023)
+
+        Key features:
+        1. Time-varying weights via affine decision rule: beta_t = beta_0 + V_0 * Z_t
+        2. Robustness against model drift
+        3. Regularized formulation (Adaptive Ridge)
+        """
+        logger.info("Generating ARO ensemble predictions...")
+
+        model_names = list(individual_predictions.keys())
+        n_models = len(model_names)
+
+        # We need historical data to train the ARO ensemble
+        # If not provided, try to construct from validation_data
+        if historical_predictions is None or historical_actuals is None:
+            if validation_data is not None and len(validation_data) > 50:
+                logger.info("Constructing training data from validation data for ARO")
+                # Use a portion of validation data for ARO training
+                try:
+                    historical_predictions, historical_actuals = self._prepare_aro_training_data(
+                        validation_data, model_names
+                    )
+                except Exception as e:
+                    logger.warning(f"Could not prepare ARO training data: {e}")
+                    return None
+            else:
+                logger.warning("Insufficient data for ARO training, skipping")
+                return None
+
+        if historical_predictions is None or len(historical_actuals) < 50:
+            logger.warning("Insufficient historical data for ARO, skipping")
+            return None
+
+        # Convert to numpy arrays
+        # X_train: shape (T, m) - historical predictions from each model
+        X_train = np.column_stack([historical_predictions[m] for m in model_names])
+        y_train = historical_actuals
+
+        # Get ARO parameters
+        tau = self.aro_config.get('tau', 5)
+        lambda_reg = self.aro_config.get('lambda_reg', 0.1)
+        method = self.aro_config.get('aro_method', 'adaptive_ridge')
+
+        # Auto-tune hyperparameters if enabled
+        if self.aro_config.get('auto_tune', True) and len(y_train) > 100:
+            try:
+                logger.info("Auto-tuning ARO hyperparameters...")
+                lambda_reg, tau, tune_results = cross_validate_hyperparameters(
+                    X_train, y_train,
+                    lambda_candidates=self.aro_config.get('lambda_candidates', [0.001, 0.01, 0.1, 1.0]),
+                    tau_candidates=self.aro_config.get('tau_candidates', [2, 3, 5, 8]),
+                    val_size=self.aro_config.get('tune_val_size', 0.25),
+                    metric=self.aro_config.get('tune_metric', 'mae')
+                )
+                logger.info(f"Auto-tuned: lambda={lambda_reg}, tau={tau}")
+            except Exception as e:
+                logger.warning(f"Auto-tuning failed: {e}, using default parameters")
+
+        # Create and fit the ARO ensemble
+        try:
+            self.aro_ensemble = AdaptiveRobustEnsemble(
+                tau=tau,
+                lambda_reg=lambda_reg,
+                method=method,
+                normalize_weights=self.aro_config.get('normalize_weights', True),
+                min_weight=self.aro_config.get('min_weight', 0.01)
+            )
+
+            self.aro_ensemble.fit(X_train, y_train, model_names)
+
+            # Get recent errors for adaptive prediction
+            train_errors = X_train - y_train.reshape(-1, 1)
+            recent_errors = train_errors[-tau:].flatten()
+
+            # Get current weights
+            aro_weights = self.aro_ensemble.get_weights(recent_errors)
+            weights_dict = dict(zip(model_names, aro_weights.tolist()))
+
+            # Generate predictions for test horizon
+            X_test = np.array([individual_predictions[m] for m in model_names]).T
+            aro_predictions = self.aro_ensemble.predict(X_test, recent_errors)
+
+            # Calculate metrics on training data for reporting
+            train_pred = self.aro_ensemble.predict(X_train, recent_errors)
+            aro_metrics = calculate_robust_metrics(y_train, train_pred)
+
+            logger.info(f"ARO training metrics: MAE={aro_metrics['mae']:.4f}, "
+                       f"CVaR_15={aro_metrics['cvar_15']:.4f}")
+
+            return {
+                'predictions': aro_predictions.tolist(),
+                'weights': weights_dict,
+                'metrics': aro_metrics,
+                'hyperparameters': {'tau': tau, 'lambda': lambda_reg, 'method': method}
+            }
+
+        except Exception as e:
+            logger.error(f"ARO ensemble fitting failed: {e}")
+            return None
+
+    def _prepare_aro_training_data(
+        self,
+        validation_data: pd.DataFrame,
+        model_names: List[str]
+    ) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        """
+        Prepare training data for ARO by generating historical predictions.
+
+        We use a rolling window approach on the validation data to create
+        training samples for the ARO ensemble.
+        """
+        logger.info("Preparing ARO training data using rolling window...")
+
+        values = validation_data['value'].values
+        T = len(values)
+
+        # We need at least some minimum samples
+        min_samples = 100
+        if T < min_samples:
+            raise ValueError(f"Validation data too short ({T} < {min_samples})")
+
+        # Use 80% of validation data for ARO training
+        train_size = int(T * 0.8)
+
+        # Generate "historical" predictions for each model using rolling window
+        historical_predictions = {name: [] for name in model_names}
+        historical_actuals = []
+
+        # Use window-based approach
+        window_size = min(50, train_size // 3)
+        step_size = 1
+
+        for i in range(window_size, train_size, step_size):
+            window_data = values[i - window_size:i]
+            actual_value = values[i]
+
+            # Generate simple predictions for each model type
+            for model_name in model_names:
+                # Simple heuristic predictions based on model type
+                pred = self._simple_model_prediction(model_name, window_data)
+                historical_predictions[model_name].append(pred)
+
+            historical_actuals.append(actual_value)
+
+        # Convert to numpy arrays
+        for name in model_names:
+            historical_predictions[name] = np.array(historical_predictions[name])
+        historical_actuals = np.array(historical_actuals)
+
+        logger.info(f"Prepared {len(historical_actuals)} training samples for ARO")
+
+        return historical_predictions, historical_actuals
+
+    def _simple_model_prediction(self, model_name: str, window_data: np.ndarray) -> float:
+        """
+        Generate a simple prediction based on model type.
+        Used for creating ARO training data when historical predictions are not available.
+        """
+        if 'RandomWalk' in model_name:
+            return window_data[-1]
+        elif 'MovingAverage' in model_name or 'MA' in model_name:
+            return np.mean(window_data[-5:])
+        elif 'ExponentialSmoothing' in model_name or 'ES' in model_name:
+            alpha = 0.3
+            result = window_data[0]
+            for val in window_data[1:]:
+                result = alpha * val + (1 - alpha) * result
+            return result
+        elif 'Linear' in model_name or 'Ridge' in model_name or 'Lasso' in model_name:
+            # Simple linear trend
+            x = np.arange(len(window_data))
+            slope = np.polyfit(x, window_data, 1)[0]
+            return window_data[-1] + slope
+        elif 'ARIMA' in model_name:
+            # Weighted average of recent values
+            weights = np.exp(-0.1 * np.arange(len(window_data))[::-1])
+            return np.average(window_data, weights=weights)
+        else:
+            # Default: use last value with slight trend
+            if len(window_data) >= 2:
+                trend = window_data[-1] - window_data[-2]
+                return window_data[-1] + 0.5 * trend
+            return window_data[-1]
     
     def _calculate_model_weights(self, individual_predictions: Dict[str, List[float]], validation_mae: Dict[str, float]) -> List[float]:
         """Calculate model weights using LLM based on validation MAE performance"""
@@ -442,80 +722,122 @@ IMPORTANT: Ensure the sum of all weights equals exactly 1.0.
     
     def _calculate_test_metrics(self, individual_predictions: Dict[str, List[float]],
                                ensemble_predictions: Dict[str, Any], test_data: pd.DataFrame) -> Dict[str, Any]:
-        """Calculate test set metrics (MSE, MAE, MAPE) for all models and ensemble"""
-        logger.info("Calculating test set metrics...")
-        
+        """
+        Calculate test set metrics including robustness measures.
+
+        Metrics calculated:
+        - MSE: Mean Squared Error
+        - RMSE: Root Mean Squared Error
+        - MAE: Mean Absolute Error
+        - MAPE: Mean Absolute Percentage Error
+        - CVaR_5: Conditional Value at Risk at 5% (worst 5% of errors)
+        - CVaR_15: Conditional Value at Risk at 15% (worst 15% of errors)
+
+        CVaR metrics are robustness measures from the ARO paper that capture
+        tail risk - the expected error in the worst cases.
+        """
+        logger.info("Calculating test set metrics (including CVaR for robustness)...")
+
         actual_values = test_data['value'].values
         test_metrics = {}
-        
+
         # Calculate metrics for each individual model
         for model_name, predictions in individual_predictions.items():
             try:
                 # Ensure predictions and actual values have same length
-                if len(predictions) != len(actual_values):
-                    min_len = min(len(predictions), len(actual_values))
-                    pred_values = predictions[:min_len]
-                    act_values = actual_values[:min_len]
-                else:
-                    pred_values = predictions
-                    act_values = actual_values
-                
-                # Calculate metrics
-                mse = mean_squared_error(act_values, pred_values)
-                mae = mean_absolute_error(act_values, pred_values)
-                mape = np.mean(np.abs((act_values - pred_values) / np.where(act_values != 0, act_values, 1))) * 100
-                
+                pred_values = np.array(predictions)
+                act_values = actual_values
+
+                if len(pred_values) != len(act_values):
+                    min_len = min(len(pred_values), len(act_values))
+                    pred_values = pred_values[:min_len]
+                    act_values = act_values[:min_len]
+
+                # Calculate comprehensive metrics using the ARO module
+                metrics = calculate_robust_metrics(act_values, pred_values)
+
                 test_metrics[model_name] = {
-                    'mse': mse,
-                    'mae': mae,
-                    'mape': mape
+                    'mse': metrics['mae'] ** 2 if 'mse' not in metrics else metrics.get('mse', mean_squared_error(act_values, pred_values)),
+                    'rmse': metrics['rmse'],
+                    'mae': metrics['mae'],
+                    'mape': metrics['mape'],
+                    'cvar_5': metrics['cvar_5'],
+                    'cvar_15': metrics['cvar_15']
                 }
-                
-                logger.info(f"{model_name} - MSE: {mse:.4f}, MAE: {mae:.4f}, MAPE: {mape:.2f}%")
-                
+
+                # Recalculate MSE properly
+                test_metrics[model_name]['mse'] = mean_squared_error(act_values, pred_values)
+
+                logger.info(f"{model_name} - MAE: {metrics['mae']:.4f}, RMSE: {metrics['rmse']:.4f}, "
+                           f"MAPE: {metrics['mape']:.2f}%, CVaR_15: {metrics['cvar_15']:.4f}")
+
             except Exception as e:
                 logger.warning(f"Failed to calculate metrics for {model_name}: {e}")
                 test_metrics[model_name] = {
                     'mse': float('inf'),
+                    'rmse': float('inf'),
                     'mae': float('inf'),
-                    'mape': float('inf')
+                    'mape': float('inf'),
+                    'cvar_5': float('inf'),
+                    'cvar_15': float('inf')
                 }
-        
+
         # Calculate metrics for ensemble prediction
         if ensemble_predictions and 'predictions' in ensemble_predictions:
             try:
-                ensemble_pred = ensemble_predictions['predictions']
-                
+                ensemble_pred = np.array(ensemble_predictions['predictions'])
+                act_values = actual_values
+
                 # Ensure predictions and actual values have same length
-                if len(ensemble_pred) != len(actual_values):
-                    min_len = min(len(ensemble_pred), len(actual_values))
-                    pred_values = ensemble_pred[:min_len]
-                    act_values = actual_values[:min_len]
-                else:
-                    pred_values = ensemble_pred
-                    act_values = actual_values
-                
-                # Calculate metrics
-                mse = mean_squared_error(act_values, pred_values)
-                mae = mean_absolute_error(act_values, pred_values)
-                mape = np.mean(np.abs((act_values - pred_values) / np.where(act_values != 0, act_values, 1))) * 100
-                
+                if len(ensemble_pred) != len(act_values):
+                    min_len = min(len(ensemble_pred), len(act_values))
+                    ensemble_pred = ensemble_pred[:min_len]
+                    act_values = act_values[:min_len]
+
+                # Calculate comprehensive metrics
+                metrics = calculate_robust_metrics(act_values, ensemble_pred)
+
                 test_metrics['ensemble'] = {
-                    'mse': mse,
-                    'mae': mae,
-                    'mape': mape
+                    'mse': mean_squared_error(act_values, ensemble_pred),
+                    'rmse': metrics['rmse'],
+                    'mae': metrics['mae'],
+                    'mape': metrics['mape'],
+                    'cvar_5': metrics['cvar_5'],
+                    'cvar_15': metrics['cvar_15'],
+                    'method_used': ensemble_predictions.get('method_used', 'unknown')
                 }
-                
-                logger.info(f"Ensemble - MSE: {mse:.4f}, MAE: {mae:.4f}, MAPE: {mape:.2f}%")
-                
+
+                logger.info(f"Ensemble ({ensemble_predictions.get('method_used', 'unknown')}) - "
+                           f"MAE: {metrics['mae']:.4f}, RMSE: {metrics['rmse']:.4f}, "
+                           f"MAPE: {metrics['mape']:.2f}%, CVaR_15: {metrics['cvar_15']:.4f}")
+
+                # Log improvement over best individual model
+                individual_maes = [test_metrics[m]['mae'] for m in individual_predictions.keys()
+                                  if m in test_metrics and test_metrics[m]['mae'] < float('inf')]
+                if individual_maes:
+                    best_individual_mae = min(individual_maes)
+                    improvement = ((best_individual_mae - metrics['mae']) / best_individual_mae) * 100
+                    logger.info(f"Ensemble improvement over best model: {improvement:.1f}% in MAE")
+
+                    # Also log CVaR improvement
+                    individual_cvars = [test_metrics[m]['cvar_15'] for m in individual_predictions.keys()
+                                       if m in test_metrics and test_metrics[m]['cvar_15'] < float('inf')]
+                    if individual_cvars:
+                        best_individual_cvar = min(individual_cvars)
+                        cvar_improvement = ((best_individual_cvar - metrics['cvar_15']) / best_individual_cvar) * 100
+                        logger.info(f"Ensemble improvement over best model: {cvar_improvement:.1f}% in CVaR_15 (robustness)")
+
             except Exception as e:
                 logger.warning(f"Failed to calculate ensemble metrics: {e}")
                 test_metrics['ensemble'] = {
                     'mse': float('inf'),
+                    'rmse': float('inf'),
                     'mae': float('inf'),
-                    'mape': float('inf')
+                    'mape': float('inf'),
+                    'cvar_5': float('inf'),
+                    'cvar_15': float('inf')
                 }
-        
+
         return test_metrics
     
     def _generate_confidence_intervals(self, individual_predictions: Dict[str, List[float]],

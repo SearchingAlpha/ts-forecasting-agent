@@ -43,16 +43,59 @@ PREPROCESS_CONFIG = {
 # Model configuration
 MODEL_CONFIG = {
     "available_models": [
-        "ARIMA", "RandomWalk", "ExponentialSmoothing", "MovingAverage", "LinearRegression", 
-        "PolynomialRegression", "RidgeRegression", "LassoRegression", "ElasticNet", "SVR", 
-        "RandomForest", "GradientBoosting", "XGBoost", "LightGBM", "NeuralNetwork", "LSTM", 
+        "ARIMA", "RandomWalk", "ExponentialSmoothing", "MovingAverage", "LinearRegression",
+        "PolynomialRegression", "RidgeRegression", "LassoRegression", "ElasticNet", "SVR",
+        "RandomForest", "GradientBoosting", "XGBoost", "LightGBM", "NeuralNetwork", "LSTM",
         "Prophet", "TBATS", "Theta", "Croston", "Transformer"
     ],
     "k_models": 3,
     "n_candidates": 5,
-    "ensemble_method": "weighted_average",  # simple_average, weighted_average, trimmed_mean, median
+    "ensemble_method": "adaptive_robust",  # adaptive_robust, weighted_average, simple_average, trimmed_mean, median
     "hyperparameter_optimization": True,
     "cross_validation_folds": 3
+}
+
+# Adaptive Robust Optimization (ARO) Ensemble Configuration
+# Based on Bertsimas & Boussioux (2023) - MIT
+ARO_ENSEMBLE_CONFIG = {
+    # Window size of past forecast errors for affine decision rule
+    # Recommended: 2-10 (smaller for faster adaptation, larger for stability)
+    "tau": 5,
+
+    # Regularization parameter (lambda)
+    # Higher values provide more robustness but may reduce accuracy
+    # Recommended: 0.001-1.0
+    "lambda_reg": 0.1,
+
+    # Ensemble method: 'adaptive_ridge', 'adaptive_lasso', 'static_ridge'
+    "aro_method": "adaptive_ridge",
+
+    # Whether to normalize weights to sum to 1
+    "normalize_weights": True,
+
+    # Minimum weight for any model (to preserve diversity)
+    "min_weight": 0.01,
+
+    # Whether to auto-tune hyperparameters (lambda, tau)
+    "auto_tune": True,
+
+    # Lambda candidates for hyperparameter tuning
+    "lambda_candidates": [0.0001, 0.001, 0.01, 0.1, 1.0],
+
+    # Tau candidates for hyperparameter tuning
+    "tau_candidates": [2, 3, 5, 8, 10],
+
+    # Validation size for hyperparameter tuning (fraction)
+    "tune_val_size": 0.25,
+
+    # Metric to optimize during tuning
+    "tune_metric": "mae",  # mae, rmse, cvar_15
+
+    # Whether to compare with other ensemble methods
+    "compare_methods": False,
+
+    # Fallback method if ARO fails
+    "fallback_method": "weighted_average"
 }
 
 # Experiment configuration
@@ -121,24 +164,24 @@ DEFAULT_CONFIG = {
     # Basic configuration
     "data_path": None,  # need to be specified by user
     "output_dir": "results_ETTh2_720",
-    
+
     # LLM configuration
     "llm_provider": "openai",
     "llm_model": "gpt-4o",
     "llm_temperature": 0.1,
     "llm_max_tokens": 4000,
-    
+
     # Experiment parameters
     "num_slices": 10,
     "input_length": 512,
     "horizon": 96,
     "k_models": 3,
-    
+
     # System parameters
     "debug": False,
     "verbose": False,
     "random_seed": 42,
-    
+
     # Merge all sub-configurations
     "preprocess": PREPROCESS_CONFIG,
     "models": MODEL_CONFIG,
@@ -147,7 +190,8 @@ DEFAULT_CONFIG = {
     "visualization": VISUALIZATION_CONFIG,
     "report": REPORT_CONFIG,
     "system": SYSTEM_CONFIG,
-    "paths": PATH_CONFIG
+    "paths": PATH_CONFIG,
+    "aro_ensemble": ARO_ENSEMBLE_CONFIG
 }
 
 # Environment variable configuration
