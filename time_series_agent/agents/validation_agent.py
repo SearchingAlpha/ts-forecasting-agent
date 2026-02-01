@@ -129,10 +129,11 @@ class ValidationAgent:
         self.k_models = self.config.get('k_models', 3)
         self.optimization_method = self.config.get('optimization_method', 'grid_search')
 
-        # Forecasting mode configuration
-        self.forecasting_mode = self.config.get('forecasting_mode', 'full_ensemble')
-        self.foundation_model = self.config.get('foundation_model', 'Moirai2')
-        self.foundation_model_params = self.config.get('foundation_model_params', {
+        # Forecasting mode configuration (check both top-level and nested in 'models')
+        models_config = self.config.get('models', {})
+        self.forecasting_mode = self.config.get('forecasting_mode') or models_config.get('forecasting_mode', 'full_ensemble')
+        self.foundation_model = self.config.get('foundation_model') or models_config.get('foundation_model', 'Moirai2')
+        self.foundation_model_params = self.config.get('foundation_model_params') or models_config.get('foundation_model_params', {
             'model_size': 'small',
             'context_length': 512,
             'num_samples': 100

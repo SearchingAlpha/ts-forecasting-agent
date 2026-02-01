@@ -93,9 +93,10 @@ class ForecastAgent:
         # Store model functions from library
         self.model_functions = MODEL_FUNCTIONS
 
-        # Forecasting mode configuration
-        self.forecasting_mode = self.config.get('forecasting_mode', 'full_ensemble')
-        self.foundation_model = self.config.get('foundation_model', 'Moirai2')
+        # Forecasting mode configuration (check both top-level and nested in 'models')
+        models_config = self.config.get('models', {})
+        self.forecasting_mode = self.config.get('forecasting_mode') or models_config.get('forecasting_mode', 'full_ensemble')
+        self.foundation_model = self.config.get('foundation_model') or models_config.get('foundation_model', 'Moirai2')
 
     def run(self, selected_models: list, best_hyperparameters: dict, validation_data: pd.DataFrame, test_data: pd.DataFrame, output_dir: str = None, validation_metrics: dict = None):
         """
