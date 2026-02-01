@@ -17,6 +17,12 @@ tensorflow>=2.10.0
 torch>=1.12.0
 keras>=2.10.0
 
+# Foundation models for time series
+uni2ts>=1.0.0  # Salesforce Moirai2 model
+gluonts>=0.14.0  # Required for Moirai2 data handling
+einops>=0.7.0  # Required for Moirai2
+huggingface-hub>=0.20.0  # Model downloading
+
 # Gradient boosting
 xgboost>=1.6.0
 lightgbm>=3.3.0

@@ -43,10 +43,10 @@ PREPROCESS_CONFIG = {
 # Model configuration
 MODEL_CONFIG = {
     "available_models": [
-        "ARIMA", "RandomWalk", "ExponentialSmoothing", "MovingAverage", "LinearRegression", 
-        "PolynomialRegression", "RidgeRegression", "LassoRegression", "ElasticNet", "SVR", 
-        "RandomForest", "GradientBoosting", "XGBoost", "LightGBM", "NeuralNetwork", "LSTM", 
-        "Prophet", "TBATS", "Theta", "Croston", "Transformer"
+        "ARIMA", "RandomWalk", "ExponentialSmoothing", "MovingAverage", "LinearRegression",
+        "PolynomialRegression", "RidgeRegression", "LassoRegression", "ElasticNet", "SVR",
+        "RandomForest", "GradientBoosting", "XGBoost", "LightGBM", "NeuralNetwork", "LSTM",
+        "Prophet", "TBATS", "Theta", "Croston", "Transformer", "Moirai2"
     ],
     "k_models": 3,
     "n_candidates": 5,
@@ -195,6 +195,12 @@ MODEL_HYPERPARAMETERS = {
         "C": [0.1, 1, 10],
         "gamma": ["scale", "auto"],
         "kernel": ["rbf", "linear"]
+    },
+    "Moirai2": {
+        "model_size": ["small", "base", "large"],
+        "context_length": [256, 512, 1024],
+        "patch_size": ["auto", 16, 32, 64],
+        "num_samples": [50, 100, 200]
     }
 }
 

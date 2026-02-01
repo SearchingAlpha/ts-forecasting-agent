@@ -890,6 +890,123 @@ def predict_transformer(data: Dict[str, Any], params: Dict[str, Any], horizon: i
         logger.warning(f"Transformer prediction failed: {e}")
         return predict_default(data, params, horizon)
 
+def predict_moirai2(data: Dict[str, Any], params: Dict[str, Any], horizon: int) -> List[float]:
+    """Moirai2 foundation model prediction for time series forecasting.
+
+    Moirai2 is a pre-trained foundation model for time series forecasting from Salesforce.
+    It supports zero-shot forecasting without requiring training on the specific dataset.
+
+    Args:
+        data: Time series data as dictionary with 'value' column
+        params: Model parameters including:
+            - model_size: 'small', 'base', or 'large' (default: 'small')
+            - context_length: Number of historical points to use (default: 512)
+            - patch_size: Patch size for tokenization (default: 32)
+            - num_samples: Number of samples for probabilistic forecast (default: 100)
+        horizon: Number of steps to predict into the future
+
+    Returns:
+        List of predicted values for the specified horizon
+    """
+    try:
+        # Convert dict to DataFrame if needed
+        if isinstance(data, dict):
+            data = pd.DataFrame(data)
+
+        series = data['value'].dropna()
+
+        # Get model parameters with defaults
+        model_size = params.get('model_size', 'small')
+        context_length = params.get('context_length', min(512, len(series)))
+        num_samples = params.get('num_samples', 100)
+
+        # Map model size to HuggingFace model ID
+        model_map = {
+            'small': 'Salesforce/moirai-1.1-R-small',
+            'base': 'Salesforce/moirai-1.1-R-base',
+            'large': 'Salesforce/moirai-1.1-R-large'
+        }
+        model_id = model_map.get(model_size, model_map['small'])
+
+        try:
+            import torch
+            from uni2ts.model.moirai import MoiraiForecast, MoiraiModule
+            from gluonts.dataset.pandas import PandasDataset
+            from gluonts.dataset.split import split
+
+            # Prepare data in GluonTS format
+            # Create a DataFrame with proper datetime index
+            if not isinstance(series.index, pd.DatetimeIndex):
+                # Create a synthetic datetime index if not present
+                freq = params.get('freq', 'h')  # Default to hourly
+                series = series.copy()
+                series.index = pd.date_range(
+                    start='2020-01-01',
+                    periods=len(series),
+                    freq=freq
+                )
+
+            # Create DataFrame for PandasDataset
+            df = pd.DataFrame({
+                'target': series.values,
+                'item_id': 'ts_0'
+            }, index=series.index)
+
+            # Create PandasDataset
+            ds = PandasDataset.from_long_dataframe(
+                df.reset_index().rename(columns={'index': 'timestamp'}),
+                target='target',
+                item_id='item_id',
+                timestamp='timestamp'
+            )
+
+            # Determine device
+            if torch.cuda.is_available():
+                device = 'cuda'
+            elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+                device = 'mps'
+            else:
+                device = 'cpu'
+
+            # Load pre-trained Moirai model
+            model = MoiraiForecast.load_from_checkpoint(
+                checkpoint_path=None,
+                model_id=model_id,
+                device_map=device,
+                prediction_length=horizon,
+                context_length=context_length,
+                patch_size=params.get('patch_size', 'auto'),
+                num_samples=num_samples
+            )
+
+            # Generate predictions
+            predictor = model.create_predictor(batch_size=1)
+            forecasts = list(predictor.predict(ds))
+
+            if forecasts:
+                # Get median forecast (point estimate)
+                forecast = forecasts[0]
+                predictions = forecast.median.tolist()
+
+                # Ensure non-negative predictions if original data is non-negative
+                if series.min() >= 0:
+                    predictions = [max(0, p) for p in predictions]
+
+                return predictions
+            else:
+                logger.warning("Moirai2 returned no forecasts, using fallback")
+                return predict_default(data, params, horizon)
+
+        except ImportError as e:
+            logger.warning(f"Moirai2 dependencies not installed: {e}. "
+                          "Install with: pip install uni2ts gluonts torch")
+            return predict_default(data, params, horizon)
+
+    except Exception as e:
+        logger.warning(f"Moirai2 prediction failed: {e}")
+        return predict_default(data, params, horizon)
+
+
 def predict_default(data: Dict[str, Any], params: Dict[str, Any], horizon: int) -> List[float]:
     """Default prediction method for time series forecasting.
     
@@ -941,7 +1058,8 @@ MODEL_FUNCTIONS = {
     'PolynomialRegression': predict_polynomial_regression,
     'RidgeRegression': predict_ridge_regression,
     'LassoRegression': predict_lasso_regression,
-    'ElasticNet': predict_elastic_net
+    'ElasticNet': predict_elastic_net,
+    'Moirai2': predict_moirai2
 }
 
 def get_model_function(model_name: str):
