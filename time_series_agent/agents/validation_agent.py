@@ -129,41 +129,142 @@ class ValidationAgent:
         self.k_models = self.config.get('k_models', 3)
         self.optimization_method = self.config.get('optimization_method', 'grid_search')
 
+        # Forecasting mode configuration
+        self.forecasting_mode = self.config.get('forecasting_mode', 'full_ensemble')
+        self.foundation_model = self.config.get('foundation_model', 'Moirai2')
+        self.foundation_model_params = self.config.get('foundation_model_params', {
+            'model_size': 'small',
+            'context_length': 512,
+            'num_samples': 100
+        })
+
     def run(self, analysis_result: str, available_models: List[str], validation_data: pd.DataFrame) -> List[Dict[str, Any]]:
-        """Run the validation agent to select and validate models"""
+        """Run the validation agent to select and validate models based on forecasting_mode"""
         import time
-        
+
         # Add small delay to avoid rate limiting
         time.sleep(0.5)
-        
-        logger.info(f"Starting model validation with {len(available_models)} available models")
-        
+
+        logger.info(f"Starting model validation with forecasting_mode: {self.forecasting_mode}")
+        logger.info(f"Available models: {len(available_models)}")
+
+        # Handle different forecasting modes
+        if self.forecasting_mode == "foundation_only":
+            return self._run_foundation_only_mode(validation_data)
+        elif self.forecasting_mode == "foundation_ensemble":
+            return self._run_foundation_ensemble_mode(analysis_result, available_models, validation_data)
+        elif self.forecasting_mode == "statistical_only":
+            # Filter out foundation models
+            statistical_models = [m for m in available_models if m != self.foundation_model]
+            return self._run_full_ensemble_mode(analysis_result, statistical_models, validation_data)
+        else:  # full_ensemble (default)
+            return self._run_full_ensemble_mode(analysis_result, available_models, validation_data)
+
+    def _run_foundation_only_mode(self, validation_data: pd.DataFrame) -> List[Dict[str, Any]]:
+        """Run with foundation model only - no ensemble, fastest inference"""
+        logger.info(f"Running in foundation_only mode with {self.foundation_model}")
+
+        # Test foundation model on validation data
+        try:
+            best_hyperparams, best_metrics = self._optimize_model_hyperparameters(
+                validation_data,
+                self.foundation_model,
+                {'model_size': [self.foundation_model_params.get('model_size', 'small')]}
+            )
+
+            return [{
+                'model': self.foundation_model,
+                'hyperparameters': {**self.foundation_model_params, **best_hyperparams},
+                'validation_score': best_metrics['mse'],
+                'validation_metrics': best_metrics
+            }]
+
+        except Exception as e:
+            logger.warning(f"Foundation model validation failed: {e}")
+            return [{
+                'model': self.foundation_model,
+                'hyperparameters': self.foundation_model_params,
+                'validation_score': float('inf'),
+                'validation_metrics': {'mse': float('inf'), 'mae': float('inf'), 'mape': float('inf')}
+            }]
+
+    def _run_foundation_ensemble_mode(self, analysis_result: str, available_models: List[str],
+                                       validation_data: pd.DataFrame) -> List[Dict[str, Any]]:
+        """Run foundation model + top-2 statistical models ensemble"""
+        logger.info(f"Running in foundation_ensemble mode: {self.foundation_model} + top-2 statistical")
+
+        best_models = []
+
+        # First, add foundation model
+        try:
+            best_hyperparams, best_metrics = self._optimize_model_hyperparameters(
+                validation_data,
+                self.foundation_model,
+                {'model_size': [self.foundation_model_params.get('model_size', 'small')]}
+            )
+
+            best_models.append({
+                'model': self.foundation_model,
+                'hyperparameters': {**self.foundation_model_params, **best_hyperparams},
+                'validation_score': best_metrics['mse'],
+                'validation_metrics': best_metrics
+            })
+            logger.info(f"Foundation model {self.foundation_model} validated successfully")
+
+        except Exception as e:
+            logger.warning(f"Foundation model validation failed: {e}, adding with default params")
+            best_models.append({
+                'model': self.foundation_model,
+                'hyperparameters': self.foundation_model_params,
+                'validation_score': float('inf'),
+                'validation_metrics': {'mse': float('inf'), 'mae': float('inf'), 'mape': float('inf')}
+            })
+
+        # Now select and validate top-2 statistical models
+        statistical_models = [m for m in available_models if m != self.foundation_model]
+
+        # Temporarily adjust k_models to select 2 statistical models
+        original_k_models = self.k_models
+        self.k_models = 2
+
+        try:
+            statistical_best = self._run_full_ensemble_mode(analysis_result, statistical_models, validation_data)
+            best_models.extend(statistical_best[:2])  # Add top 2 statistical models
+        finally:
+            self.k_models = original_k_models
+
+        logger.info(f"Foundation ensemble completed with {len(best_models)} models")
+        return best_models
+
+    def _run_full_ensemble_mode(self, analysis_result: str, available_models: List[str],
+                                 validation_data: pd.DataFrame) -> List[Dict[str, Any]]:
+        """Run full ensemble mode - original behavior"""
         try:
             # Parse LLM response to get model selection
             model_selection = self._parse_structured_response(analysis_result, available_models)
-            
+
             if not model_selection or not model_selection.get('selected_models'):
                 logger.warning("No models selected by LLM, using fallback selection")
                 model_selection = {
                     'selected_models': available_models[:self.config.get('k_models', 3)],
                     'reasoning': 'Fallback selection due to LLM failure'
                 }
-                
+
             selected_models = model_selection['selected_models']
             logger.info(f"LLM selected {len(selected_models)} models: {selected_models}")
 
             tested_models = self._test_models_on_validation_data(selected_models, validation_data)
-            
+
             if not tested_models:
                 logger.warning("No models successfully tested, using fallback models")
                 tested_models = self._generate_fallback_models(available_models)
-            
+
             # Select best models from testing results
             best_models = self._select_best_models_from_testing(tested_models)
-            
+
             logger.info(f"Validation completed. Selected {len(best_models)} best models")
             return best_models
-            
+
         except Exception as e:
             logger.error(f"Error in validation agent: {e}")
             logger.info("Using fallback model selection")

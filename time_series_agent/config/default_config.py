@@ -52,7 +52,21 @@ MODEL_CONFIG = {
     "n_candidates": 5,
     "ensemble_method": "weighted_average",  # simple_average, weighted_average, trimmed_mean, median
     "hyperparameter_optimization": True,
-    "cross_validation_folds": 3
+    "cross_validation_folds": 3,
+    # Forecasting mode configuration
+    # Options:
+    #   - "foundation_only": Use only Moirai2 foundation model (fastest, zero-shot)
+    #   - "foundation_ensemble": Moirai2 + top-2 statistical models (balanced)
+    #   - "full_ensemble": All selected models participate in ensemble (most robust)
+    #   - "statistical_only": Only statistical/ML models, no foundation model (legacy mode)
+    "forecasting_mode": "full_ensemble",
+    # Foundation model settings (used when forecasting_mode includes foundation model)
+    "foundation_model": "Moirai2",
+    "foundation_model_params": {
+        "model_size": "small",  # small, base, or large
+        "context_length": 512,
+        "num_samples": 100
+    }
 }
 
 # Experiment configuration

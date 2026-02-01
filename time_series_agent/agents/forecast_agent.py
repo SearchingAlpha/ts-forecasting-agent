@@ -89,9 +89,13 @@ class ForecastAgent:
         self.config = config or {}
         self.visualizer = TimeSeriesVisualizer(self.config)
         self.memory = ExperimentMemory(self.config)
-        
+
         # Store model functions from library
         self.model_functions = MODEL_FUNCTIONS
+
+        # Forecasting mode configuration
+        self.forecasting_mode = self.config.get('forecasting_mode', 'full_ensemble')
+        self.foundation_model = self.config.get('foundation_model', 'Moirai2')
 
     def run(self, selected_models: list, best_hyperparameters: dict, validation_data: pd.DataFrame, test_data: pd.DataFrame, output_dir: str = None, validation_metrics: dict = None):
         """
@@ -216,39 +220,56 @@ class ForecastAgent:
         return predictions
     
     def _generate_ensemble_predictions(self, individual_predictions: Dict[str, List[float]], validation_mae: Dict[str, float] = None) -> Dict[str, Any]:
-        """Generate ensemble predictions"""
-        logger.info("Generating ensemble predictions...")
-        
+        """Generate ensemble predictions based on forecasting_mode"""
+        logger.info(f"Generating ensemble predictions (mode: {self.forecasting_mode})...")
+
         if not individual_predictions:
             return {}
-        
+
+        # Handle foundation_only mode - no ensemble needed
+        if self.forecasting_mode == "foundation_only" and len(individual_predictions) == 1:
+            model_name = list(individual_predictions.keys())[0]
+            predictions = list(individual_predictions.values())[0]
+            logger.info(f"Foundation-only mode: using {model_name} predictions directly")
+            return {
+                'predictions': predictions,
+                'all_methods': {model_name: predictions},
+                'method_used': 'foundation_only',
+                'weights_used': {model_name: 1.0}
+            }
+
         # Calculate ensemble predictions
         predictions_array = np.array(list(individual_predictions.values()))
-        
+
         ensemble_results = {}
-        
+
         # Simple average
         ensemble_results['simple_average'] = np.mean(predictions_array, axis=0).tolist()
-        
+
         # Weighted average (based on model performance using LLM)
         weights = self._calculate_model_weights(individual_predictions, validation_mae)
         weighted_avg = np.average(predictions_array, axis=0, weights=weights)
         ensemble_results['weighted_average'] = weighted_avg.tolist()
-        
+
         # Median
         ensemble_results['median'] = np.median(predictions_array, axis=0).tolist()
-        
+
         # Trimmed mean
         ensemble_results['trimmed_mean'] = self._calculate_trimmed_mean(predictions_array)
-        
-        # Select main ensemble method (use weighted average if validation_mae available, otherwise simple average)
-        if validation_mae:
+
+        # For foundation_ensemble mode, give higher weight to foundation model in method selection
+        if self.forecasting_mode == "foundation_ensemble" and self.foundation_model in individual_predictions:
+            # Use weighted average with foundation model emphasis
+            main_ensemble = ensemble_results['weighted_average']
+            method_used = 'weighted_average (foundation_ensemble)'
+            logger.info(f"Foundation ensemble mode: using weighted average with foundation model emphasis")
+        elif validation_mae:
             main_ensemble = ensemble_results['weighted_average']
             method_used = 'weighted_average'
         else:
             main_ensemble = ensemble_results['simple_average']
             method_used = 'simple_average'
-        
+
         return {
             'predictions': main_ensemble,
             'all_methods': ensemble_results,
