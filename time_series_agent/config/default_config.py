@@ -63,9 +63,10 @@ MODEL_CONFIG = {
     # Foundation model settings (used when forecasting_mode includes foundation model)
     "foundation_model": "Moirai2",
     "foundation_model_params": {
-        "model_size": "small",  # small, base, or large
+        "model_size": "base",  # small, base, or large
         "context_length": 512,
-        "num_samples": 100
+        "num_samples": 100,
+        "freq": "15min"
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git stash:*)",
+      "Bash(git checkout:*)",
+      "Bash(git add:*)",
+      "Bash(git commit -m \"$\\(cat <<''EOF''\nAdd Adaptive Robust Optimization \\(ARO\\) ensemble method\n\nImplement the ARO framework from Bertsimas & Boussioux \\(2023\\) for\ntime-varying ensemble weights that adapt based on recent forecast\nerrors. Includes adaptive ridge/lasso solvers, CVaR robustness\nmetrics, hyperparameter auto-tuning, and method comparison tooling.\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>\nEOF\n\\)\")",
+      "Bash(git merge:*)"
+    ]
+  }
+}

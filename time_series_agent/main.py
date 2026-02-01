@@ -20,10 +20,10 @@ if __name__ == "__main__":
     # 1. Create and customize config
     config = DEFAULT_CONFIG.copy()
     # Example customizations (edit as needed):
-    config["num_slices"] = 1
+    config["num_slices"] = 5
     config["input_length"] = 512
     config["horizon"] = 96
-    config["data_path"] = "../dataset/ETTh1.csv"
+    config["data_path"] = "../dataset/ETTm1.csv"
     config["debug"] = False
     config["verbose"] = False
     config["date_column"] = "date"
@@ -45,8 +45,8 @@ if __name__ == "__main__":
     
     # Add enhanced delay between slices to avoid rate limiting
     import time
-    delay_between_slices = 5  # Increased delay to 5 seconds
-    delay_between_agents = 2  # Delay between agent calls
+    delay_between_slices = 1  # Increased delay to 5 seconds
+    delay_between_agents = 0.5  # Delay between agent calls
     
     start_time = time.time()
     results = graph.run()
